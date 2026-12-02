@@ -1,0 +1,402 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e509df914..6a9185fa2 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -229,10 +229,24 @@ if(NOT WIN32)
+ 
+ 	find_package(udev)
+ 	if(UDEV_FOUND)
+-	  MESSAGE("udev found. guns enabled")
++	  MESSAGE("udev found")
+ 	  add_definitions(-DHAVE_UDEV)
+ 	else()
+-	  MESSAGE("udev not found. guns will be disabled")
++	  MESSAGE("udev not found")
++	endif()
++
++	# The gun backend requires Linux evdev in addition to libudev.
++	if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND UDEV_FOUND)
++	  include(CheckIncludeFileCXX)
++	  check_include_file_cxx("linux/input.h" HAVE_LINUX_INPUT_H)
++	  if(HAVE_LINUX_INPUT_H)
++	    add_definitions(-DHAVE_EVDEV)
++	    MESSAGE("Linux evdev found. guns enabled")
++	  else()
++	    MESSAGE("Linux evdev headers not found. guns disabled")
++	  endif()
++	else()
++	  MESSAGE("Linux evdev backend unavailable. guns disabled")
+ 	endif()
+ 	
+ 	if(ENABLE_TTS)
+diff --git a/es-app/src/ApiSystem.cpp b/es-app/src/ApiSystem.cpp
+index 2f780bc2c..43096c6e9 100644
+--- a/es-app/src/ApiSystem.cpp
++++ b/es-app/src/ApiSystem.cpp
+@@ -27,6 +27,7 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include <sys/types.h>
++#include <sys/wait.h>
+ #include <algorithm>
+ #include <fstream>
+ #include <SDL.h>
+diff --git a/es-app/src/guis/GuiNetPlay.cpp b/es-app/src/guis/GuiNetPlay.cpp
+index d62e127ea..5fc5dbb58 100644
+--- a/es-app/src/guis/GuiNetPlay.cpp
++++ b/es-app/src/guis/GuiNetPlay.cpp
+@@ -3,6 +3,7 @@
+ #include <string>
+ #include <future>
+ #include <fcntl.h>
++#include <netinet/in.h>
+ #include "Log.h"
+ #include "Settings.h"
+ #include "SystemConf.h"
+@@ -1110,4 +1111,4 @@ bool GuiNetPlay::onMouseClick(int button, bool pressed, int x, int y)
+ 	}
+ 
+ 	return (button == 1);
+-}
+\ No newline at end of file
++}
+diff --git a/es-app/src/romm/RommSync.cpp b/es-app/src/romm/RommSync.cpp
+index e35407a96..4495406be 100644
+--- a/es-app/src/romm/RommSync.cpp
++++ b/es-app/src/romm/RommSync.cpp
+@@ -46,7 +46,7 @@ namespace Romm
+ 	std::atomic<bool> RommSync::sPendingChanges(false);
+ 	std::atomic<bool> RommSync::sMediaEnabled[(size_t)Media::Count];
+ 
+-	static const int PAGE_SIZE = 500;
++	static const int ROMM_PAGE_SIZE = 500;
+ 
+ 	// Increment when the snapshot gains or changes a field, or when the rules deciding which games are
+ 	// kept change: a different format makes the next synchronization a full one (an incremental one
+@@ -1367,7 +1367,7 @@ namespace Romm
+ 		auto fetchPages = [&](const std::string& filter) -> bool
+ 		{
+ 			int offset = 0;
+-			int pageSize = PAGE_SIZE;
++			int pageSize = ROMM_PAGE_SIZE;
+ 
+ 			while (!sCancel)
+ 			{
+@@ -1443,7 +1443,7 @@ namespace Romm
+ 				else if (receivedNow > 0)
+ 					showProgress(_("UPDATING GAMES"), std::to_string(receivedNow), -1);
+ 
+-				// Follow "total" when the server sends it (it may cap the page size below PAGE_SIZE)
++				// Follow "total" when the server sends it (it may cap the page size below ROMM_PAGE_SIZE)
+ 				if (count == 0 || (total >= 0 ? offset >= total : count < pageSize))
+ 					return true;
+ 			}
+diff --git a/es-core/src/GunManager.cpp b/es-core/src/GunManager.cpp
+index a19ac3782..41d4a5ebb 100644
+--- a/es-core/src/GunManager.cpp
++++ b/es-core/src/GunManager.cpp
+@@ -12,7 +12,7 @@
+ #include "InputManager.h"
+ #include <vector>
+ 
+-#ifdef HAVE_UDEV
++#ifdef HAVE_EVDEV
+ #include <poll.h>
+ #include <fcntl.h>
+ #include <sys/ioctl.h>
+@@ -245,7 +245,7 @@ bool RawInputManager::sWiimoteGunRunning = false;
+ 
+ GunManager::GunManager()
+ {
+-#ifdef HAVE_UDEV
++#ifdef HAVE_EVDEV
+ 	udev = udev_new();
+ 	if (udev != NULL)
+ 	{
+@@ -262,7 +262,7 @@ GunManager::GunManager()
+ 
+ GunManager::~GunManager()
+ {
+-#ifdef HAVE_UDEV
++#ifdef HAVE_EVDEV
+ 	if (udev != NULL)
+ 	{
+ 		// close guns
+@@ -290,7 +290,7 @@ GunManager::~GunManager()
+ 
+ int GunManager::readGunEvents(Gun* gun)
+ {
+-#ifdef HAVE_UDEV
++#ifdef HAVE_EVDEV
+ 	int len;
+ 	struct input_event input_events[64];
+ 
+@@ -393,7 +393,7 @@ Stabilizer* Gun::getStabilizer()
+ 
+ bool Gun::isLastTickElapsed()
+ {
+-#ifdef HAVE_UDEV
++#ifdef HAVE_EVDEV
+ 	if (mIsCalibrating)
+ 		return false;
+ #endif
+@@ -598,7 +598,7 @@ void GunManager::WindowsMessageHook(void* userdata, void* hWnd, unsigned int mes
+ 
+ void GunManager::updateGuns(Window* window)
+ {	
+-#ifdef HAVE_UDEV
++#ifdef HAVE_EVDEV
+ 	const char* val_gun;
+ 	const char* val_gunborder;
+ 	bool bGunborder;
+@@ -856,7 +856,7 @@ void GunManager::updateGuns(Window* window)
+ 		if (fabsf(oldGun.mX - gun->mX) > gunMoveTolerence || fabsf(oldGun.mY - gun->mY) > gunMoveTolerence)		
+ 			window->processMouseMove(gun->x(), gun->y(), true);
+ 		
+-#ifdef HAVE_UDEV
++#ifdef HAVE_EVDEV
+ 		// gun pads
+ 		if(gun->isDPadUpButtonDown() != oldGun.isDPadUpButtonDown())
+ 		  window->input(InputManager::getInstance()->getInputConfigByDevice(DEVICE_GUN), Input(DEVICE_GUN, TYPE_BUTTON, BTN_5, gun->isDPadUpButtonDown() ? 1 : 0, true));
+@@ -947,7 +947,7 @@ bool GunManager::isReplacingMouse()
+ 
+ bool GunManager::updateGunPosition(Gun* gun) 
+ {
+-#ifdef HAVE_UDEV
++#ifdef HAVE_EVDEV
+ 	struct input_absinfo absinfo;
+ 
+ 	float x = gun->mX;
+@@ -1002,7 +1002,7 @@ bool GunManager::updateGunPosition(Gun* gun)
+ 	return false;
+ }
+ 
+-#ifdef HAVE_UDEV
++#ifdef HAVE_EVDEV
+ // function from retroarch
+ bool GunManager::udev_input_poll_hotplug_available(struct udev_monitor *dev)
+ {
+diff --git a/es-core/src/GunManager.h b/es-core/src/GunManager.h
+index 776f9fe6a..c8b287e71 100644
+--- a/es-core/src/GunManager.h
++++ b/es-core/src/GunManager.h
+@@ -6,7 +6,7 @@
+ #include <vector>
+ #include <deque>
+ 
+-#ifdef HAVE_UDEV
++#ifdef HAVE_EVDEV
+ #include <libudev.h>
+ #elif WIN32
+ #include <SDL.h>
+@@ -70,7 +70,7 @@ public:
+ 		m_pStabilizer = nullptr;
+ 		m_lastTick = 0;
+ 
+-#ifdef HAVE_UDEV
++#ifdef HAVE_EVDEV
+ 		dev = nullptr;
+ 		fd = 0;
+ #elif WIN32
+@@ -101,7 +101,7 @@ private:
+ 	bool mNeedBorders;
+ 	bool m_isMouse;
+ 
+-#ifdef HAVE_UDEV
++#ifdef HAVE_EVDEV
+ 	std::string devpath;
+ 	udev_device* dev;
+ 	int fd;
+@@ -135,7 +135,7 @@ private:
+ 
+ 	std::vector<Gun*> mGuns;
+ 
+-#ifdef HAVE_UDEV
++#ifdef HAVE_EVDEV
+   struct udev *udev;
+   struct udev_monitor *udev_monitor;
+ 
+diff --git a/es-core/src/InputManager.cpp b/es-core/src/InputManager.cpp
+index 902d281ed..f7fb063b6 100644
+--- a/es-core/src/InputManager.cpp
++++ b/es-core/src/InputManager.cpp
+@@ -21,7 +21,7 @@
+ #include <fstream>
+ #include <set>
+ 
+-#ifdef HAVE_UDEV
++#ifdef HAVE_EVDEV
+ #include <libudev.h>
+ #include <fcntl.h>
+ #include <sys/ioctl.h>
+@@ -106,7 +106,7 @@ void InputManager::init()
+ std::vector<std::string> InputManager::getMice() {
+   std::vector<std::string> mice;
+ 
+-  #ifdef HAVE_UDEV
++  #ifdef HAVE_EVDEV
+   struct udev *udev;
+   struct udev_list_entry *devs = NULL;
+   struct udev_list_entry *item = NULL;
+@@ -1154,7 +1154,7 @@ void InputManager::loadDefaultKBConfig()
+ 
+ void InputManager::loadDefaultGunConfig()
+ {
+-#ifdef HAVE_UDEV
++#ifdef HAVE_EVDEV
+ 	InputConfig* cfg = getInputConfigByDevice(DEVICE_GUN);
+ 
+ 	cfg->clear();
+diff --git a/es-core/src/LocaleES.h b/es-core/src/LocaleES.h
+index 464af072c..2817de30e 100644
+--- a/es-core/src/LocaleES.h
++++ b/es-core/src/LocaleES.h
+@@ -1,5 +1,5 @@
+-#ifndef _LOCALE_H_
+-#define _LOCALE_H_
++#ifndef ES_CORE_LOCALE_ES_H
++#define ES_CORE_LOCALE_ES_H
+ 
+ 
+ #if !defined(WIN32)
+diff --git a/es-core/src/Log.cpp b/es-core/src/Log.cpp
+index 6b8871430..522d59eaf 100644
+--- a/es-core/src/Log.cpp
++++ b/es-core/src/Log.cpp
+@@ -20,6 +20,8 @@
+ #include <Windows.h>
+ #elif defined(__linux__)
+ #include <unistd.h>
++#elif defined(__FreeBSD__)
++#include <pthread_np.h>
+ #endif
+ 
+ LogLevel Log::mReportingLevel = (LogLevel) -1;
+@@ -216,6 +218,8 @@ static inline uint64_t getOsThreadId()
+     uint64_t tid;
+     pthread_threadid_np(nullptr, &tid);
+     return tid;
++#elif defined(__FreeBSD__)
++    return static_cast<uint64_t>(::pthread_getthreadid_np());
+ #else
+     return static_cast<uint64_t>(::pthread_self());
+ #endif
+diff --git a/es-core/src/components/ImageGridComponent.h b/es-core/src/components/ImageGridComponent.h
+index ba53207a9..3e40c5f83 100644
+--- a/es-core/src/components/ImageGridComponent.h
++++ b/es-core/src/components/ImageGridComponent.h
+@@ -172,7 +172,7 @@ protected:
+ 	using IList<ImageGridData, T>::mCursor;
+ 	using IList<ImageGridData, T>::mShowing;
+ 	using IList<ImageGridData, T>::mVisible;
+-	using IList<ImageGridData, T>::Entry;
++	using typename IList<ImageGridData, T>::Entry;
+ 	using IList<ImageGridData, T>::mWindow;
+ 
+ public:
+@@ -2828,4 +2828,4 @@ void ImageGridComponent<T>::onMouseMove(int x, int y)
+ 	}
+ }
+ 
+-#endif // ES_CORE_COMPONENTS_IMAGE_GRID_COMPONENT_H
+\ No newline at end of file
++#endif // ES_CORE_COMPONENTS_IMAGE_GRID_COMPONENT_H
+diff --git a/es-core/src/components/TextListComponent.h b/es-core/src/components/TextListComponent.h
+index f1f902a3c..cd76262a6 100644
+--- a/es-core/src/components/TextListComponent.h
++++ b/es-core/src/components/TextListComponent.h
+@@ -45,7 +45,7 @@ protected:
+ 	using IList<TextListData, T>::mIsMouseOver;
+ 	using IList<TextListData, T>::mScrollVelocity;
+ 	using IList<TextListData, T>::mWindow;
+-	using IList<TextListData, T>::Entry;
++	using typename IList<TextListData, T>::Entry;
+ 
+ public:
+ 	using IList<TextListData, T>::size;
+diff --git a/es-core/src/utils/FileSystemUtil.cpp b/es-core/src/utils/FileSystemUtil.cpp
+index 9014cb891..c9c14e8c3 100644
+--- a/es-core/src/utils/FileSystemUtil.cpp
++++ b/es-core/src/utils/FileSystemUtil.cpp
+@@ -28,6 +28,9 @@
+ #define S_ISREG(x) (((x) & S_IFMT) == S_IFREG)
+ #define S_ISDIR(x) (((x) & S_IFMT) == S_IFDIR)
+ #else // _WIN32
++#if defined(__FreeBSD__)
++#define stat64 stat
++#endif
+ #include <dirent.h>
+ #include <unistd.h>
+ #include <mutex>
+diff --git a/es-core/src/utils/Platform.cpp b/es-core/src/utils/Platform.cpp
+index 8caa68303..b67e25732 100644
+--- a/es-core/src/utils/Platform.cpp
++++ b/es-core/src/utils/Platform.cpp
+@@ -7,6 +7,7 @@
+ #include <windows.h>
+ #else
+ #include <sys/types.h>
++#include <sys/socket.h>
+ #include <unistd.h>
+ #include <ifaddrs.h>
+ #include <netinet/in.h>
+diff --git a/external/libcheevos/CMakeLists.txt b/external/libcheevos/CMakeLists.txt
+index 39574ad05..03185ea11 100644
+--- a/external/libcheevos/CMakeLists.txt
++++ b/external/libcheevos/CMakeLists.txt
+@@ -215,7 +215,12 @@ endif()
+ 
+ 
+ add_definitions("-DRC_DISABLE_LUA")
+-add_definitions("-D_7ZIP_ST -DHAVE_CDROM -DHAVE_CHD -DWANT_SUBCODE -DWANT_RAW_DATA_SECTOR -DHAVE_ZLIB -DHAVE_7ZIP -DHAVE_FLAC -DFLAC__NO_DLL -DFLAC__HAS_OGG=0")
++add_definitions("-D_7ZIP_ST -DHAVE_CHD -DWANT_SUBCODE -DWANT_RAW_DATA_SECTOR -DHAVE_ZLIB -DHAVE_7ZIP -DHAVE_FLAC -DFLAC__NO_DLL -DFLAC__HAS_OGG=0")
++
++# Physical CD-ROM access is currently implemented only on Linux and Windows.
++if((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID) OR (WIN32 AND NOT XBOX))
++    add_definitions("-DHAVE_CDROM")
++endif()
+ 
+ if(NOT DEFINED MSVC)
+ 	add_definitions("-DHAVE_LROUND")
+@@ -225,4 +230,12 @@ include_directories(${COMMON_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR}/rcheevos/
+ include_directories(${COMMON_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR}/libretro-common/include)
+ include_directories(${COMMON_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR}/libretro-common/src/7zip)
+ 
++if((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID) OR (WIN32 AND NOT XBOX))
++    # Keep the physical CD-ROM VFS backend on supported platforms.
++else()
++    list(REMOVE_ITEM LIBRETRO_COMMON_SOURCES
++        "${CMAKE_CURRENT_SOURCE_DIR}/libretro-common/src/vfs/vfs_implementation_cdrom.c"
++        "${CMAKE_CURRENT_SOURCE_DIR}/libretro-common/src/cdrom/cdrom.c")
++endif()
++
+ add_library(libcheevos STATIC ${CHEEVOS_SOURCES} ${CHEEVOS_HEADERS} ${LIBRETRO_COMMON_HEADERS} ${LIBRETRO_COMMON_SOURCES})
+diff --git a/external/libcheevos/libretro-common/src/cdrom/cdrom.c b/external/libcheevos/libretro-common/src/cdrom/cdrom.c
+index 90cb9b062..d5a28694e 100644
+--- a/external/libcheevos/libretro-common/src/cdrom/cdrom.c
++++ b/external/libcheevos/libretro-common/src/cdrom/cdrom.c
+@@ -373,6 +373,16 @@ static int cdrom_send_command_linux(const libretro_vfs_implementation_file *stre
+ 
+ static int cdrom_send_command(libretro_vfs_implementation_file *stream, CDROM_CMD_Direction dir, void *buf, size_t len, unsigned char *cmd, size_t cmd_len, size_t skip)
+ {
++#if !((defined(__linux__) && !defined(ANDROID)) || (defined(_WIN32) && !defined(_XBOX)))
++   (void)stream;
++   (void)dir;
++   (void)buf;
++   (void)len;
++   (void)cmd;
++   (void)cmd_len;
++   (void)skip;
++   return 1;
++#else
+    unsigned char *xfer_buf = NULL;
+    unsigned char *xfer_buf_pos = xfer_buf;
+    unsigned char sense[CDROM_MAX_SENSE_BYTES] = {0};
+@@ -572,6 +582,7 @@ retry:
+       memalign_free(xfer_buf);
+ 
+    return rv;
++#endif
+ }
+ 
+ static const char* get_profile(unsigned short profile)
